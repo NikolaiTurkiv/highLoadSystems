@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"stream-service/analytics"
+	"stream-service/api"
 	"stream-service/metrics"
 	"stream-service/utils"
 )
@@ -23,6 +25,7 @@ func main() {
 		port = "8080"
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /analyze", api.Analyze(&analytics.Rolling{}))
 	mux.Handle("GET /metrics", promhttp.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
