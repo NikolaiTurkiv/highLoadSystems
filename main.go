@@ -13,9 +13,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"stream-service/metrics"
+	"stream-service/utils"
 )
 
 func main() {
+	slog.SetDefault(utils.NewLogger())
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
