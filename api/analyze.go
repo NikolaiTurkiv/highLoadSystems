@@ -1,12 +1,17 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"stream-service/analytics"
+	"stream-service/cache"
+	"stream-service/metrics"
 )
 
 type analyzeRequest struct {
@@ -16,12 +21,13 @@ type analyzeRequest struct {
 }
 
 type analyzeResponse struct {
-	Event   analytics.Event   `json:"event"`
-	Average analytics.Average `json:"average"`
-	Anomaly analytics.Anomaly `json:"anomaly"`
+	Event    analytics.Event     `json:"event"`
+	Average  analytics.Average   `json:"average"`
+	Anomaly  analytics.Anomaly   `json:"anomaly"`
+	Forecast *analytics.Forecast `json:"forecast"`
 }
 
-func Analyze(processor *analytics.Processor) http.HandlerFunc {
+func Analyze(processor *analytics.Processor, store *cache.Redis) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req analyzeRequest
 		decoder := json.NewDecoder(r.Body)
@@ -49,8 +55,45 @@ func Analyze(processor *analytics.Processor) http.HandlerFunc {
 			http.Error(w, "processing unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		result := analyzeResponse{Event: event, Average: analysis.Average, Anomaly: analysis.Anomaly}
+		var predictedRPS *float64
+		if analysis.Forecast != nil {
+			predictedRPS = &analysis.Forecast.RPS
+		}
+		metrics.RecordAnalysis(analysis.Anomaly.Detected, predictedRPS, event.RPS)
+		result := analyzeResponse{
+			Event: event, Average: analysis.Average,
+			Anomaly: analysis.Anomaly, Forecast: analysis.Forecast,
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			http.Error(w, "could not encode result", http.StatusInternalServerError)
+			return
+		}
+		cacheCtx, cancel := context.WithTimeout(r.Context(), 200*time.Millisecond)
+		err = store.SetLatest(cacheCtx, data)
+		cancel()
+		if err != nil {
+			slog.Warn("could not cache analysis", "error", err)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(result)
+		_, _ = w.Write(data)
+	}
+}
+
+func Latest(store *cache.Redis) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 200*time.Millisecond)
+		defer cancel()
+		data, err := store.Latest(ctx)
+		if errors.Is(err, cache.ErrMiss) {
+			http.Error(w, "no cached analysis", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(w, "cache unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
 	}
 }

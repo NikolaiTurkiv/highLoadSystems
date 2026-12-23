@@ -36,9 +36,15 @@ type Anomaly struct {
 	RPSZScore *float64 `json:"rps_z_score"`
 }
 
+type Forecast struct {
+	CPU float64 `json:"cpu"`
+	RPS float64 `json:"rps"`
+}
+
 type Result struct {
-	Average Average `json:"average"`
-	Anomaly Anomaly `json:"anomaly"`
+	Average  Average   `json:"average"`
+	Anomaly  Anomaly   `json:"anomaly"`
+	Forecast *Forecast `json:"forecast"`
 }
 
 func (r *Rolling) Add(event Event) Result {
@@ -47,7 +53,9 @@ func (r *Rolling) Add(event Event) Result {
 
 	var result Result
 	if r.count == WindowSize {
-		result.Anomaly = r.detect(event)
+		cpuMean, rpsMean := r.means()
+		result.Forecast = &Forecast{CPU: cpuMean, RPS: rpsMean}
+		result.Anomaly = r.detect(event, cpuMean, rpsMean)
 	}
 
 	r.events[r.next] = event
@@ -64,12 +72,16 @@ func (r *Rolling) Add(event Event) Result {
 	return result
 }
 
-func (r *Rolling) detect(event Event) Anomaly {
+func (r *Rolling) means() (float64, float64) {
 	var cpuMean, rpsMean float64
 	for i, previous := range r.events {
 		cpuMean += (previous.CPU - cpuMean) / float64(i+1)
 		rpsMean += (previous.RPS - rpsMean) / float64(i+1)
 	}
+	return cpuMean, rpsMean
+}
+
+func (r *Rolling) detect(event Event, cpuMean, rpsMean float64) Anomaly {
 	var cpuDeviation, rpsDeviation float64
 	scale := math.Sqrt(float64(WindowSize))
 	for _, previous := range r.events {

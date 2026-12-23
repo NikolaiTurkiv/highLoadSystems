@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -9,6 +10,29 @@ import (
 )
 
 var (
+	AnalyzedEvents = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "stream_analyzed_events_total",
+		Help: "Number of processed metric events.",
+	})
+	Anomalies = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "stream_anomalies_total",
+		Help: "Number of events with a CPU or RPS anomaly.",
+	})
+	ForecastAccuracy = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "stream_forecast_accuracy_ratio",
+		Help:    "RPS forecast accuracy, calculated as max(0, 1 - relative error).",
+		Buckets: []float64{0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1},
+	})
+	CacheOperations = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "stream_cache_operations_total",
+		Help: "Redis operations by outcome.",
+	}, []string{"operation", "outcome"})
+	CacheDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "stream_cache_duration_seconds",
+		Help:    "Redis operation duration in seconds.",
+		Buckets: prometheus.DefBuckets,
+	}, []string{"operation"})
+
 	TotalRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "http_requests_total",
 		Help: "Total number of HTTP requests handled by the service.",
@@ -27,7 +51,31 @@ var (
 )
 
 func init() {
-	prometheus.MustRegister(TotalRequests, RequestErrors, RequestDuration)
+	prometheus.MustRegister(TotalRequests, RequestErrors, RequestDuration,
+		AnalyzedEvents, Anomalies, ForecastAccuracy, CacheOperations, CacheDuration)
+}
+
+func RecordAnalysis(anomaly bool, predictedRPS *float64, actualRPS float64) {
+	AnalyzedEvents.Inc()
+	if anomaly {
+		Anomalies.Inc()
+	}
+	if predictedRPS != nil {
+		accuracy := 0.0
+		if actualRPS == 0 {
+			if *predictedRPS == 0 {
+				accuracy = 1
+			}
+		} else {
+			accuracy = math.Max(0, 1-math.Abs(*predictedRPS-actualRPS)/actualRPS)
+		}
+		ForecastAccuracy.Observe(accuracy)
+	}
+}
+
+func RecordCache(operation, outcome string, duration time.Duration) {
+	CacheOperations.WithLabelValues(operation, outcome).Inc()
+	CacheDuration.WithLabelValues(operation).Observe(duration.Seconds())
 }
 
 func Middleware(next http.Handler) http.Handler {
@@ -53,7 +101,7 @@ func Middleware(next http.Handler) http.Handler {
 
 func endpointName(path string) string {
 	switch path {
-	case "/healthz", "/metrics", "/analyze":
+	case "/healthz", "/metrics", "/analyze", "/analyze/latest":
 		return path
 	default:
 		return "unmatched"
