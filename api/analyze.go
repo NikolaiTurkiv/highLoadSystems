@@ -18,9 +18,10 @@ type analyzeRequest struct {
 type analyzeResponse struct {
 	Event   analytics.Event   `json:"event"`
 	Average analytics.Average `json:"average"`
+	Anomaly analytics.Anomaly `json:"anomaly"`
 }
 
-func Analyze(rolling *analytics.Rolling) http.HandlerFunc {
+func Analyze(processor *analytics.Processor) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req analyzeRequest
 		decoder := json.NewDecoder(r.Body)
@@ -43,7 +44,12 @@ func Analyze(rolling *analytics.Rolling) http.HandlerFunc {
 		}
 
 		event := analytics.Event{Timestamp: req.Timestamp, CPU: *req.CPU, RPS: *req.RPS}
-		result := analyzeResponse{Event: event, Average: rolling.Add(event)}
+		analysis, err := processor.Submit(r.Context(), event)
+		if err != nil {
+			http.Error(w, "processing unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		result := analyzeResponse{Event: event, Average: analysis.Average, Anomaly: analysis.Anomaly}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
 	}

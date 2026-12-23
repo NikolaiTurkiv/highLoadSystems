@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -26,9 +27,28 @@ type Rolling struct {
 	count  int
 }
 
-func (r *Rolling) Add(event Event) Average {
+const ZThreshold = 2.0
+
+type Anomaly struct {
+	Ready     bool     `json:"ready"`
+	Detected  bool     `json:"detected"`
+	CPUZScore *float64 `json:"cpu_z_score"`
+	RPSZScore *float64 `json:"rps_z_score"`
+}
+
+type Result struct {
+	Average Average `json:"average"`
+	Anomaly Anomaly `json:"anomaly"`
+}
+
+func (r *Rolling) Add(event Event) Result {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	var result Result
+	if r.count == WindowSize {
+		result.Anomaly = r.detect(event)
+	}
 
 	r.events[r.next] = event
 	r.next = (r.next + 1) % WindowSize
@@ -36,11 +56,45 @@ func (r *Rolling) Add(event Event) Average {
 		r.count++
 	}
 
-	var avg Average
-	avg.Count = r.count
+	result.Average.Count = r.count
 	for i := 0; i < r.count; i++ {
-		avg.CPU += r.events[i].CPU / float64(r.count)
-		avg.RPS += r.events[i].RPS / float64(r.count)
+		result.Average.CPU += r.events[i].CPU / float64(r.count)
+		result.Average.RPS += r.events[i].RPS / float64(r.count)
 	}
-	return avg
+	return result
+}
+
+func (r *Rolling) detect(event Event) Anomaly {
+	var cpuMean, rpsMean float64
+	for i, previous := range r.events {
+		cpuMean += (previous.CPU - cpuMean) / float64(i+1)
+		rpsMean += (previous.RPS - rpsMean) / float64(i+1)
+	}
+	var cpuDeviation, rpsDeviation float64
+	scale := math.Sqrt(float64(WindowSize))
+	for _, previous := range r.events {
+		cpuDeviation = math.Hypot(cpuDeviation, (previous.CPU-cpuMean)/scale)
+		rpsDeviation = math.Hypot(rpsDeviation, (previous.RPS-rpsMean)/scale)
+	}
+	cpuScore, cpuAnomaly := zScore(event.CPU, cpuMean, cpuDeviation)
+	rpsScore, rpsAnomaly := zScore(event.RPS, rpsMean, rpsDeviation)
+	return Anomaly{
+		Ready: true, Detected: cpuAnomaly || rpsAnomaly,
+		CPUZScore: cpuScore, RPSZScore: rpsScore,
+	}
+}
+
+func zScore(value, mean, deviation float64) (*float64, bool) {
+	if deviation == 0 {
+		if value == mean {
+			score := 0.0
+			return &score, false
+		}
+		return nil, true
+	}
+	score := (value - mean) / deviation
+	if math.IsInf(score, 0) || math.IsNaN(score) {
+		return nil, true
+	}
+	return &score, math.Abs(score) > ZThreshold
 }

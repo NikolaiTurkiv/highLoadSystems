@@ -25,7 +25,9 @@ func main() {
 		port = "8080"
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /analyze", api.Analyze(&analytics.Rolling{}))
+	processor := analytics.NewProcessor()
+	defer processor.Close()
+	mux.HandleFunc("POST /analyze", api.Analyze(processor))
 	mux.Handle("GET /metrics", promhttp.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -41,7 +43,9 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -54,4 +58,5 @@ func main() {
 		slog.Error("HTTP server stopped", "error", err)
 		os.Exit(1)
 	}
+	<-shutdownDone
 }
