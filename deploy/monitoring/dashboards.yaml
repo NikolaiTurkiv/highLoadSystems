@@ -1,0 +1,142 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: stream-service-overview-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  stream-service-overview.json: |
+    {
+      "uid": "stream-overview",
+      "title": "Stream Service — обзор",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "10s",
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Запросы в секунду",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+          "targets": [{"expr": "sum by (endpoint) (rate(http_requests_total[1m]))", "legendFormat": "{{endpoint}}"}]
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "Задержка запросов, p95",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+          "targets": [{"expr": "histogram_quantile(0.95, sum by (le, endpoint) (rate(http_request_duration_seconds_bucket[5m])))", "legendFormat": "{{endpoint}}"}]
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "Аномалии за 5 минут",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+          "targets": [{"expr": "sum(increase(stream_anomalies_total[5m]))", "legendFormat": "Аномалии"}]
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Точность прогноза RPS, средняя за 5 минут",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+          "fieldConfig": {"defaults": {"unit": "percentunit"}},
+          "targets": [{"expr": "sum(rate(stream_forecast_accuracy_ratio_sum[5m])) / sum(rate(stream_forecast_accuracy_ratio_count[5m]))", "legendFormat": "Точность"}]
+        }
+      ]
+    }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: stream-service-redis-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  stream-service-redis.json: |
+    {
+      "uid": "stream-redis",
+      "title": "Stream Service — Redis и обработка",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "10s",
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Обработанные события в секунду",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+          "targets": [{"expr": "sum(rate(stream_analyzed_events_total[1m]))", "legendFormat": "События/с"}]
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "Операции Redis в секунду",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+          "targets": [{"expr": "sum by (operation, outcome) (rate(stream_cache_operations_total[1m]))", "legendFormat": "{{operation}} / {{outcome}}"}]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Задержка Redis, p95",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+          "targets": [{"expr": "histogram_quantile(0.95, sum by (le, operation) (rate(stream_cache_duration_seconds_bucket[5m])))", "legendFormat": "{{operation}}"}]
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "Ошибки HTTP в секунду",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+          "targets": [{"expr": "sum by (status) (rate(http_request_errors_total[1m]))", "legendFormat": "HTTP {{status}}"}]
+        }
+      ]
+    }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: stream-service-kubernetes-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  stream-service-kubernetes.json: |
+    {
+      "uid": "stream-kubernetes",
+      "title": "Stream Service — Kubernetes",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "10s",
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Реплики Deployment",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+          "targets": [{"expr": "kube_deployment_status_replicas{namespace=\"stream\", deployment=\"stream-service\"}", "legendFormat": "Текущие"}, {"expr": "kube_deployment_spec_replicas{namespace=\"stream\", deployment=\"stream-service\"}", "legendFormat": "Желаемые"}]
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "Использование CPU по Pod",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+          "targets": [{"expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"stream\", pod=~\"stream-service-.*\", container=\"stream-service\"}[5m]))", "legendFormat": "{{pod}}"}]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Использование памяти по Pod",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+          "fieldConfig": {"defaults": {"unit": "bytes"}},
+          "targets": [{"expr": "container_memory_working_set_bytes{namespace=\"stream\", pod=~\"stream-service-.*\", container=\"stream-service\"}", "legendFormat": "{{pod}}"}]
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "Перезапуски контейнеров по Pod",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+          "targets": [{"expr": "sum by (pod) (kube_pod_container_status_restarts_total{namespace=\"stream\", pod=~\"stream-service-.*\", container=\"stream-service\"})", "legendFormat": "{{pod}}"}]
+        }
+      ]
+    }

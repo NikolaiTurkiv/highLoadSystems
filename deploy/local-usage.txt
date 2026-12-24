@@ -34,3 +34,29 @@
 
   kubectl --context stream-check -n stream get pods,svc,hpa,ingress
   kubectl --context stream-check -n stream top pods
+
+Мониторинг Prometheus и Grafana
+
+После запуска приложения установите kube-prometheus-stack и примените ServiceMonitor,
+правило алерта и Grafana-дашборды:
+
+  helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+  helm repo update
+  helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
+    --namespace monitoring --create-namespace --kube-context stream-check \
+    -f deploy/helm/monitoring-values.yaml --wait --timeout 10m
+  kubectl --context stream-check apply -f deploy/monitoring/
+
+Проверка обнаружения таргета и правила:
+
+  kubectl --context stream-check -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090
+  kubectl --context stream-check -n monitoring port-forward svc/monitoring-grafana 3000:80
+
+Откройте Prometheus на http://127.0.0.1:9090, затем Status → Targets и Alerts.
+Grafana доступна на http://127.0.0.1:3000; пароль администратора можно получить так:
+
+  kubectl --context stream-check -n monitoring get secret monitoring-grafana \
+    -o jsonpath='{.data.admin-password}' | base64 -d; echo
+
+В Grafana появятся три дашборда Stream Service: обзор, Redis и обработка,
+а также Kubernetes. Условие алерта: более пяти аномалий за минуту.

@@ -1,0 +1,19 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: stream-service
+  namespace: stream
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: stream-service
+      rules:
+        - alert: HighAnomalyRate
+          expr: sum(increase(stream_anomalies_total[1m])) > 5
+          for: 0m
+          labels:
+            severity: warning
+          annotations:
+            summary: "В сервисе обнаружено больше пяти аномалий за минуту"
+            description: "За последнюю минуту зарегистрировано {{ $value }} аномалий."
