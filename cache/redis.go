@@ -2,11 +2,14 @@ package cache
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
+	"stream-service/analytics"
 	"stream-service/metrics"
 )
 
@@ -19,10 +22,10 @@ type Redis struct {
 	ttl    time.Duration
 }
 
-func NewRedis(address string, ttl time.Duration) *Redis {
+func NewRedis(address, password string, ttl time.Duration) *Redis {
 	return &Redis{
 		client: redis.NewClient(&redis.Options{
-			Addr: address, MaxRetries: -1,
+			Addr: address, Password: password, MaxRetries: -1,
 			DialTimeout:           200 * time.Millisecond,
 			ReadTimeout:           200 * time.Millisecond,
 			WriteTimeout:          200 * time.Millisecond,
@@ -30,6 +33,48 @@ func NewRedis(address string, ttl time.Duration) *Redis {
 		}),
 		ttl: ttl,
 	}
+}
+
+const windowKey = "stream:analysis:window"
+
+// The script returns the previous window and updates it in one Redis operation.
+var appendWindow = redis.NewScript(`
+local previous = redis.call("LRANGE", KEYS[1], 0, -1)
+redis.call("RPUSH", KEYS[1], ARGV[1])
+redis.call("LTRIM", KEYS[1], -tonumber(ARGV[2]), -1)
+return previous
+`)
+
+func (r *Redis) AppendEvent(ctx context.Context, event analytics.Event) ([]analytics.Event, error) {
+	data, err := json.Marshal(event)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	values, err := appendWindow.Run(ctx, r.client, []string{windowKey}, data, analytics.WindowSize).Slice()
+	outcome := "ok"
+	if err != nil {
+		outcome = "error"
+	}
+	metrics.RecordCache("append", outcome, time.Since(start))
+	if err != nil {
+		return nil, err
+	}
+	previous := make([]analytics.Event, 0, len(values))
+	for _, value := range values {
+		text, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("unexpected Redis window entry type %T", value)
+		}
+		var item analytics.Event
+		if err := json.Unmarshal([]byte(text), &item); err != nil {
+			return nil, fmt.Errorf("decode Redis window: %w", err)
+		}
+		previous = append(previous, item)
+	}
+	return previous, nil
 }
 
 func (r *Redis) SetLatest(ctx context.Context, data []byte) error {

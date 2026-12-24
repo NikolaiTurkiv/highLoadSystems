@@ -1,0 +1,36 @@
+Локальное развёртывание в Minikube
+
+Понадобятся Docker, Minikube, kubectl и Helm.
+После запуска Docker выполните из корня проекта
+
+  minikube -p stream-check start --driver docker --cpus 2 --memory 4096
+  minikube -p stream-check addons enable metrics-server
+  docker build -t stream-service:local .
+  docker image inspect stream-service:local --format '{{.Size}}'
+  minikube -p stream-check image load stream-service:local
+
+  kubectl --context stream-check apply -f deploy/k8s/00-namespace.yaml
+
+  helm upgrade --install redis oci://registry-1.docker.io/bitnamicharts/redis \
+    --version 23.1.1 --namespace stream --kube-context stream-check \
+    -f deploy/helm/redis-values.yaml --wait --timeout 5m
+
+  helm upgrade --install nginx-ingress oci://ghcr.io/nginx/charts/nginx-ingress \
+    --version 2.9.2 --namespace nginx-ingress --create-namespace \
+    --kube-context stream-check -f deploy/helm/nginx-values.yaml --wait --timeout 5m
+
+  kubectl --context stream-check apply -f deploy/k8s/
+  kubectl --context stream-check -n stream rollout status deployment/stream-service --timeout=180s
+
+Для обращения через Ingress запустите в отдельном терминале
+
+  kubectl --context stream-check -n nginx-ingress port-forward svc/nginx-ingress-controller 8081:80
+
+Затем выполните
+
+  curl -H 'Host: stream.local' http://127.0.0.1:8081/healthz
+
+Просмотр состояния
+
+  kubectl --context stream-check -n stream get pods,svc,hpa,ingress
+  kubectl --context stream-check -n stream top pods

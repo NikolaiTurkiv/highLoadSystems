@@ -46,9 +46,9 @@ func main() {
 	if redisAddr == "" {
 		redisAddr = "localhost:6379"
 	}
-	store := cache.NewRedis(redisAddr, 5*time.Minute)
+	store := cache.NewRedis(redisAddr, os.Getenv("REDIS_PASSWORD"), 5*time.Minute)
 	defer store.Close()
-	processor := analytics.NewProcessor()
+	processor := analytics.NewProcessor(store)
 	defer processor.Close()
 	mux.HandleFunc("POST /analyze", api.Analyze(processor, store))
 	mux.HandleFunc("GET /analyze/latest", api.Latest(store))

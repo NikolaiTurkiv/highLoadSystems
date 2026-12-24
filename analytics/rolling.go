@@ -2,7 +2,6 @@ package analytics
 
 import (
 	"math"
-	"sync"
 	"time"
 )
 
@@ -18,13 +17,6 @@ type Average struct {
 	CPU   float64 `json:"cpu"`
 	RPS   float64 `json:"rps"`
 	Count int     `json:"count"`
-}
-
-type Rolling struct {
-	mu     sync.Mutex
-	events [WindowSize]Event
-	next   int
-	count  int
 }
 
 const ZThreshold = 2.0
@@ -47,46 +39,47 @@ type Result struct {
 	Forecast *Forecast `json:"forecast"`
 }
 
-func (r *Rolling) Add(event Event) Result {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
+// Analyze compares the event with the previous window in arrival order.
+func Analyze(previous []Event, event Event) Result {
+	if len(previous) > WindowSize {
+		previous = previous[len(previous)-WindowSize:]
+	}
 	var result Result
-	if r.count == WindowSize {
-		cpuMean, rpsMean := r.means()
+	if len(previous) == WindowSize {
+		cpuMean, rpsMean := means(previous)
 		result.Forecast = &Forecast{CPU: cpuMean, RPS: rpsMean}
-		result.Anomaly = r.detect(event, cpuMean, rpsMean)
+		result.Anomaly = detect(previous, event, cpuMean, rpsMean)
 	}
-
-	r.events[r.next] = event
-	r.next = (r.next + 1) % WindowSize
-	if r.count < WindowSize {
-		r.count++
+	current := previous
+	if len(current) == WindowSize {
+		current = current[1:]
 	}
-
-	result.Average.Count = r.count
-	for i := 0; i < r.count; i++ {
-		result.Average.CPU += r.events[i].CPU / float64(r.count)
-		result.Average.RPS += r.events[i].RPS / float64(r.count)
+	// Compute the new average without changing the caller's slice.
+	cpuMean, rpsMean := means(current)
+	count := len(current) + 1
+	result.Average = Average{
+		CPU:   cpuMean + (event.CPU-cpuMean)/float64(count),
+		RPS:   rpsMean + (event.RPS-rpsMean)/float64(count),
+		Count: count,
 	}
 	return result
 }
 
-func (r *Rolling) means() (float64, float64) {
+func means(events []Event) (float64, float64) {
 	var cpuMean, rpsMean float64
-	for i, previous := range r.events {
-		cpuMean += (previous.CPU - cpuMean) / float64(i+1)
-		rpsMean += (previous.RPS - rpsMean) / float64(i+1)
+	for i, event := range events {
+		cpuMean += (event.CPU - cpuMean) / float64(i+1)
+		rpsMean += (event.RPS - rpsMean) / float64(i+1)
 	}
 	return cpuMean, rpsMean
 }
 
-func (r *Rolling) detect(event Event, cpuMean, rpsMean float64) Anomaly {
+func detect(previous []Event, event Event, cpuMean, rpsMean float64) Anomaly {
 	var cpuDeviation, rpsDeviation float64
-	scale := math.Sqrt(float64(WindowSize))
-	for _, previous := range r.events {
-		cpuDeviation = math.Hypot(cpuDeviation, (previous.CPU-cpuMean)/scale)
-		rpsDeviation = math.Hypot(rpsDeviation, (previous.RPS-rpsMean)/scale)
+	scale := math.Sqrt(float64(len(previous)))
+	for _, item := range previous {
+		cpuDeviation = math.Hypot(cpuDeviation, (item.CPU-cpuMean)/scale)
+		rpsDeviation = math.Hypot(rpsDeviation, (item.RPS-rpsMean)/scale)
 	}
 	cpuScore, cpuAnomaly := zScore(event.CPU, cpuMean, cpuDeviation)
 	rpsScore, rpsAnomaly := zScore(event.RPS, rpsMean, rpsDeviation)
