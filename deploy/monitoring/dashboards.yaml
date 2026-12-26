@@ -30,10 +30,10 @@ data:
         },
         {
           "id": 3,
-          "type": "stat",
-          "title": "Аномалии за 5 минут",
+          "type": "timeseries",
+          "title": "Частота аномалий",
           "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
-          "targets": [{"expr": "sum(increase(stream_anomalies_total[5m]))", "legendFormat": "Аномалии"}]
+          "targets": [{"expr": "sum(rate(stream_anomalies_total[1m]))", "legendFormat": "Аномалии/с"}]
         },
         {
           "id": 4,

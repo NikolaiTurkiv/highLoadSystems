@@ -20,6 +20,8 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            - name: pprof
+              containerPort: 6060
           envFrom:
             - configMapRef:
                 name: stream-config

@@ -5,6 +5,7 @@
 
   minikube -p stream-check start --driver docker --cpus 2 --memory 4096
   minikube -p stream-check addons enable metrics-server
+  go test ./...
   docker build -t stream-service:local .
   docker image inspect stream-service:local --format '{{.Size}}'
   minikube -p stream-check image load stream-service:local
@@ -29,11 +30,74 @@
 Затем выполните
 
   curl -H 'Host: stream.local' http://127.0.0.1:8081/healthz
+  curl -H 'Host: stream.local' -H 'Content-Type: application/json' \
+    -d '{"timestamp":"2026-12-24T12:00:00Z","cpu":45,"rps":120}' \
+    http://127.0.0.1:8081/analyze
+  curl -H 'Host: stream.local' http://127.0.0.1:8081/analyze/latest
+  curl -H 'Host: stream.local' http://127.0.0.1:8081/metrics
+
+Нагрузочный сценарий Locust
+
+Создайте отдельное Python-окружение для Locust:
+
+  python3 -m venv /tmp/stream-locust
+  /tmp/stream-locust/bin/python -m pip install locust
+
+Сценарий задаёт один запрос в секунду на пользователя. Поэтому 500 пользователей
+создают целевую нагрузку 500 RPS, а 1000 пользователей — 1000 RPS. Сначала
+проведите обязательный пятиминутный прогон на 500 RPS:
+
+В отдельном терминале до запуска Locust начните наблюдать HPA:
+
+  kubectl --context stream-check -n stream get hpa stream-service -w
+
+  /tmp/stream-locust/bin/locust -f loadtest/locustfile.py --headless --host http://127.0.0.1:8081 \
+    --users 500 --spawn-rate 50 --run-time 5m --csv /tmp/stream-500-rps
+
+Затем отдельно проверьте достижение 1000 RPS:
+
+  /tmp/stream-locust/bin/locust -f loadtest/locustfile.py --headless --host http://127.0.0.1:8081 \
+    --users 1000 --spawn-rate 100 --run-time 1m --csv /tmp/stream-1000-rps
+
+В выводе Locust зафиксируйте фактические RPS, число ошибок, медиану и p95
+задержки. CSV-файлы находятся в /tmp с указанными префиксами. Во время прогона
+сохраните состояние HPA и число Pod; после прогона проверьте, что число реплик
+выросло до четырёх.
+
+Профилирование Go через pprof
+
+В Minikube pprof включён через ENABLE_PPROF и слушает только loopback внутри Pod.
+Выберите Pod приложения и пробросьте порт:
+
+  POD=$(kubectl --context stream-check -n stream get pod -l app=stream-service \
+    -o jsonpath='{.items[0].metadata.name}')
+  kubectl --context stream-check -n stream port-forward pod/$POD 6060:6060
+
+В другом терминале соберите 30-секундный CPU-профиль во время нагрузочного
+прогона и выведите top-функции:
+
+  go tool pprof -top 'http://127.0.0.1:6060/debug/pprof/profile?seconds=30'
+
+Для heap-профиля выполните:
+
+  go tool pprof -top http://127.0.0.1:6060/debug/pprof/heap
 
 Просмотр состояния
 
   kubectl --context stream-check -n stream get pods,svc,hpa,ingress
   kubectl --context stream-check -n stream top pods
+  kubectl --context stream-check -n stream exec redis-master-0 -- sh -c \
+    'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli CONFIG GET "maxmemory*"'
+
+Для Redis установлены лимит 64 МБ и политика volatile-lru: при нехватке памяти
+вытесняются только ключи с TTL. Ключ общего окна анализа сохраняется, а кэш
+последнего результата может быть вытеснен. Проверка кратковременно записывает
+96 временных TTL-ключей по 1 МБ,
+подтверждает рост evicted_keys и сохранность окна, затем удаляет тестовые ключи:
+
+  sh loadtest/check-redis-eviction.sh
+
+Сохраните строки evicted_keys и analysis_window_exists из вывода команды.
 
 Мониторинг Prometheus и Grafana
 
@@ -47,16 +111,38 @@
     -f deploy/helm/monitoring-values.yaml --wait --timeout 10m
   kubectl --context stream-check apply -f deploy/monitoring/
 
-Проверка обнаружения таргета и правила:
+Откройте port-forward к Prometheus, Grafana и Alertmanager в трёх отдельных
+терминалах:
 
   kubectl --context stream-check -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090
   kubectl --context stream-check -n monitoring port-forward svc/monitoring-grafana 3000:80
+  kubectl --context stream-check -n monitoring port-forward svc/monitoring-kube-prometheus-alertmanager 9093:9093
 
-Откройте Prometheus на http://127.0.0.1:9090, затем Status → Targets и Alerts.
-Grafana доступна на http://127.0.0.1:3000; пароль администратора можно получить так:
+Проверьте Prometheus Targets на http://127.0.0.1:9090 и Grafana на
+http://127.0.0.1:3000. В Grafana должны появиться три дашборда Stream Service:
+обзор, Redis и обработка, Kubernetes. Пароль администратора можно получить так:
 
   kubectl --context stream-check -n monitoring get secret monitoring-grafana \
     -o jsonpath='{.data.admin-password}' | base64 -d; echo
 
-В Grafana появятся три дашборда Stream Service: обзор, Redis и обработка,
-а также Kubernetes. Условие алерта: более пяти аномалий за минуту.
+Проверка срабатывания алерта
+
+Создайте поток аномалий: каждое десятое событие становится аномальным, что
+превышает порог «больше пяти за минуту»:
+
+  LOCUST_ANOMALY_EVERY=10 /tmp/stream-locust/bin/locust \
+    -f loadtest/locustfile.py --headless --host http://127.0.0.1:8081 \
+    --users 10 --spawn-rate 10 --run-time 2m --csv /tmp/stream-anomalies
+
+В Prometheus на странице Alerts зафиксируйте HighAnomalyRate в firing, а в
+Alertmanager на http://127.0.0.1:9093 — полученное оповещение. После остановки
+Locust дождитесь перехода алерта в inactive и зафиксируйте это состояние.
+
+Что сохранить для отчёта
+
+- Вывод go test ./... и размер Docker-образа.
+- Состояние Pod, Ingress и HPA; отдельные снимки HPA до нагрузки и после неё.
+- CSV Locust для 500 RPS, 1000 RPS и потока аномалий.
+- Prometheus Targets и Alerts; Alertmanager firing и inactive.
+- Скриншоты трёх Grafana-дашбордов.
+- Вывод pprof CPU/heap и проверку Redis eviction.

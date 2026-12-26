@@ -2,5 +2,8 @@ architecture: standalone
 auth:
   enabled: true
 master:
+  extraFlags:
+    - "--maxmemory 64mb"
+    - "--maxmemory-policy volatile-lru"
   persistence:
     enabled: false
