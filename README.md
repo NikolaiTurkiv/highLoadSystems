@@ -64,7 +64,7 @@ minikube image load stream-service:local
 kubectl --context minikube apply -f deploy/k8s/00-namespace.yaml
 ```
 
-Установи Redis, Ingress и приложение:
+Развёртывание Redis, Ingress и приложения выполняется следующими командами:
 
 ```sh
 helm upgrade --install redis oci://registry-1.docker.io/bitnamicharts/redis \
@@ -81,14 +81,14 @@ kubectl --context minikube -n stream rollout status deployment/stream-service \
   --timeout=180s
 ```
 
-Для доступа к приложению с компьютера оставь port-forward запущенным в отдельном терминале:
+Для локального доступа к приложению используется port-forward. Процесс необходимо оставить запущенным в отдельном терминале на время последующих запросов:
 
 ```sh
 kubectl --context minikube -n stream \
   port-forward svc/stream-service 8081:8080
 ```
 
-В другом терминале проверь сервис:
+Доступность сервиса проверяется командой:
 
 ```sh
 curl -fsS http://127.0.0.1:8081/healthz
@@ -96,9 +96,9 @@ curl -fsS http://127.0.0.1:8081/healthz
 
 ## Нагрузочные сценарии Locust
 
-Сценарий находится в `loadtest/locustfile.py`. В примерах используется Locust из `/tmp/stream-locust`; если он установлен в другом месте, замени путь к исполняемому файлу. Число `--users` задаёт виртуальных пользователей, а фактический RPS зависит от ответа сервиса и указывается в результатах Locust.
+Сценарий находится в `loadtest/locustfile.py`. Команды используют исполняемый файл Locust из `/tmp/stream-locust`. При другом расположении файла путь в командах необходимо изменить. Параметр `--users` задаёт число виртуальных пользователей; фактический RPS зависит от скорости ответа сервиса и указывается в результатах Locust.
 
-Сохрани CSV в отдельную папку:
+Для сохранения CSV-файлов используется отдельная папка:
 
 ```sh
 mkdir -p "$HOME/Desktop/mifi files"
@@ -117,18 +117,18 @@ LOCUST_ANOMALY_EVERY=10 /tmp/stream-locust/bin/locust \
   --csv "$HOME/Desktop/mifi files/stream-anomalies"
 ```
 
-Locust создаёт файлы `_stats.csv`, `_stats_history.csv`, `_failures.csv` и `_exceptions.csv` для каждого прогона. Проверь в первую очередь итоговые числа в `_stats.csv` и детали ошибок в `_failures.csv`.
+Для каждого прогона Locust создаёт файлы `_stats.csv`, `_stats_history.csv`, `_failures.csv` и `_exceptions.csv`. Итоговые показатели содержатся в `_stats.csv`, временные ряды — в `_stats_history.csv`, сведения об ошибках и исключениях — в `_failures.csv` и `_exceptions.csv`.
 
 ## Мониторинг и профилирование
 
-Установи Prometheus, Grafana и Alertmanager. Если Helm-репозиторий `prometheus-community` ещё не добавлен, один раз выполни:
+Стек Prometheus, Grafana и Alertmanager устанавливается через Helm. При отсутствии Helm-репозитория `prometheus-community` он регистрируется один раз:
 
 ```sh
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm repo update
 ```
 
-Затем установи стек и примени настройки проекта:
+После регистрации репозитория стек устанавливается, а настройки проекта применяются командами:
 
 ```sh
 helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
@@ -137,7 +137,7 @@ helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
 kubectl --context minikube apply -f deploy/monitoring/
 ```
 
-Для локального доступа оставь port-forward каждого компонента в отдельном терминале:
+Локальный доступ к Prometheus, Grafana и Alertmanager обеспечивается отдельным port-forward для каждого компонента. Каждый процесс должен оставаться запущенным:
 
 ```sh
 kubectl --context minikube -n monitoring \
@@ -150,7 +150,7 @@ kubectl --context minikube -n monitoring \
 
 Grafana содержит дашборды «Stream Service — обзор», «Stream Service — Redis и обработка» и «Stream Service — Kubernetes». Правило `HighAnomalyRate` срабатывает, когда за минуту зарегистрировано больше пяти аномалий.
 
-При `ENABLE_PPROF=true` pprof слушает только loopback контейнера на порту 6060. Получить профиль можно через `kubectl port-forward` к Pod приложения и `go tool pprof`.
+При `ENABLE_PPROF=true` pprof принимает подключения только на loopback-интерфейсе контейнера, порт 6060. Для получения профиля используется `kubectl port-forward` к Pod приложения и утилита `go tool pprof`.
 
 ## Проверка вытеснения ключей Redis
 
