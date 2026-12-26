@@ -1,37 +1,163 @@
 # Stream Service
 
-Каркас сервиса обработки метрик на Go.
+Сервис на Go принимает поток событий с CPU и RPS, вычисляет скользящее среднее, прогноз и аномалии, сохраняет состояние в Redis и публикует метрики для Prometheus.
 
-Доступны `GET /healthz`, `GET /metrics` и `POST /analyze`.
+## HTTP API
 
-Пример запроса
+| Метод и путь | Назначение |
+| --- | --- |
+| `GET /healthz` | Проверка доступности сервиса |
+| `POST /analyze` | Обработка события и возврат результата анализа |
+| `GET /analyze/latest` | Последний сохранённый результат |
+| `GET /metrics` | Метрики Prometheus |
+
+Пример запроса:
 
 ```sh
 curl -X POST http://localhost:8080/analyze \
   -H 'Content-Type: application/json' \
-  -d '{"timestamp":"2026-12-22T12:00:00Z","cpu":45,"rps":800}'
+  -d '{"timestamp":"2026-12-26T12:00:00Z","cpu":45,"rps":800}'
 ```
 
-CPU задаётся в процентах от 0 до 100. Ответ содержит событие и средние CPU и RPS по последним 50 принятым событиям. До заполнения окна используются все принятые события. Порядок определяется обработкой запросов.
+Поля `timestamp`, `cpu` и `rps` обязательны. CPU задаётся от 0 до 100, RPS — неотрицательное число. Ответ содержит исходное событие, среднее, результат обнаружения аномалии и прогноз.
 
-Локальный запуск
+## Обработка событий
+
+События поступают в очередь и обрабатываются последовательно. Redis хранит скользящее окно до 50 событий; чтение предыдущего окна и добавление нового выполняются одной Lua-операцией. После накопления 50 предыдущих событий сервис рассчитывает среднее и прогноз RPS. Аномалия определяется, если абсолютный z-score CPU или RPS больше 2. До готовности окна `anomaly.ready` равен `false`.
+
+Последний результат хранится в Redis пять минут. Если результата ещё нет, `GET /analyze/latest` возвращает `404`. Ошибка обработки или недоступность Redis может привести к ответу `503` на `POST /analyze`.
+
+## Переменные окружения
+
+| Переменная | Значение по умолчанию | Назначение |
+| --- | --- | --- |
+| `PORT` | `8080` | HTTP-порт сервиса |
+| `REDIS_ADDR` | `localhost:6379` | Адрес Redis |
+| `REDIS_PASSWORD` | пусто | Пароль Redis |
+| `ENABLE_PPROF` | выключено | Включает pprof на `127.0.0.1:6060` |
+
+## Проверка и локальный запуск
+
+Запуск тестов:
 
 ```sh
-go run -mod=mod .
+go test ./...
 ```
 
-Контейнерная сборка
-
-```sh
-docker build -t stream-service .
-docker run --rm -p 8080:8080 stream-service
-```
-
-Запуск окружения через Compose
+Для запуска приложения вместе с Redis и Prometheus:
 
 ```sh
 docker compose up --build
 ```
 
-Prometheus доступен на http://localhost:9090, Redis на порту 6379.
-Сервис пока не использует Redis. Z-score и Kubernetes ещё не реализованы.
+После запуска приложение доступно на `http://localhost:8080`, Prometheus — на `http://localhost:9090`. В Compose Redis работает без пароля и сохраняет данные в Docker volume.
+
+## Развёртывание в Minikube
+
+Команды выполняются из корня проекта. Требуются установленные Docker, Minikube, `kubectl` и Helm.
+
+```sh
+minikube start
+minikube addons enable metrics-server
+docker build -t stream-service:local .
+minikube image load stream-service:local
+kubectl --context minikube apply -f deploy/k8s/00-namespace.yaml
+```
+
+Установи Redis, Ingress и приложение:
+
+```sh
+helm upgrade --install redis oci://registry-1.docker.io/bitnamicharts/redis \
+  --version 23.1.1 --namespace stream --kube-context minikube \
+  -f deploy/helm/redis-values.yaml --wait --timeout 5m
+
+helm upgrade --install nginx-ingress oci://ghcr.io/nginx/charts/nginx-ingress \
+  --version 2.9.2 --namespace nginx-ingress --create-namespace \
+  --kube-context minikube -f deploy/helm/nginx-values.yaml \
+  --wait --timeout 5m
+
+kubectl --context minikube apply -f deploy/k8s/
+kubectl --context minikube -n stream rollout status deployment/stream-service \
+  --timeout=180s
+```
+
+Для доступа к приложению с компьютера оставь port-forward запущенным в отдельном терминале:
+
+```sh
+kubectl --context minikube -n stream \
+  port-forward svc/stream-service 8081:8080
+```
+
+В другом терминале проверь сервис:
+
+```sh
+curl -fsS http://127.0.0.1:8081/healthz
+```
+
+## Нагрузочные сценарии Locust
+
+Сценарий находится в `loadtest/locustfile.py`. В примерах используется Locust из `/tmp/stream-locust`; если он установлен в другом месте, замени путь к исполняемому файлу. Число `--users` задаёт виртуальных пользователей, а фактический RPS зависит от ответа сервиса и указывается в результатах Locust.
+
+Сохрани CSV в отдельную папку:
+
+```sh
+mkdir -p "$HOME/Desktop/mifi files"
+
+/tmp/stream-locust/bin/locust -f loadtest/locustfile.py --headless \
+  --host http://127.0.0.1:8081 --users 500 --spawn-rate 50 --run-time 5m \
+  --csv "$HOME/Desktop/mifi files/stream-500-users"
+
+/tmp/stream-locust/bin/locust -f loadtest/locustfile.py --headless \
+  --host http://127.0.0.1:8081 --users 1000 --spawn-rate 50 --run-time 5m \
+  --csv "$HOME/Desktop/mifi files/stream-1000-users"
+
+LOCUST_ANOMALY_EVERY=10 /tmp/stream-locust/bin/locust \
+  -f loadtest/locustfile.py --headless \
+  --host http://127.0.0.1:8081 --users 10 --spawn-rate 10 --run-time 2m \
+  --csv "$HOME/Desktop/mifi files/stream-anomalies"
+```
+
+Locust создаёт файлы `_stats.csv`, `_stats_history.csv`, `_failures.csv` и `_exceptions.csv` для каждого прогона. Проверь в первую очередь итоговые числа в `_stats.csv` и детали ошибок в `_failures.csv`.
+
+## Мониторинг и профилирование
+
+Установи Prometheus, Grafana и Alertmanager. Если Helm-репозиторий `prometheus-community` ещё не добавлен, один раз выполни:
+
+```sh
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo update
+```
+
+Затем установи стек и примени настройки проекта:
+
+```sh
+helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
+  --namespace monitoring --create-namespace --kube-context minikube \
+  -f deploy/helm/monitoring-values.yaml --wait --timeout 10m
+kubectl --context minikube apply -f deploy/monitoring/
+```
+
+Для локального доступа оставь port-forward каждого компонента в отдельном терминале:
+
+```sh
+kubectl --context minikube -n monitoring \
+  port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090
+kubectl --context minikube -n monitoring \
+  port-forward svc/monitoring-grafana 3000:80
+kubectl --context minikube -n monitoring \
+  port-forward svc/monitoring-kube-prometheus-alertmanager 9093:9093
+```
+
+Grafana содержит дашборды «Stream Service — обзор», «Stream Service — Redis и обработка» и «Stream Service — Kubernetes». Правило `HighAnomalyRate` срабатывает, когда за минуту зарегистрировано больше пяти аномалий.
+
+При `ENABLE_PPROF=true` pprof слушает только loopback контейнера на порту 6060. Получить профиль можно через `kubectl port-forward` к Pod приложения и `go tool pprof`.
+
+## Проверка вытеснения ключей Redis
+
+Redis в Kubernetes настроен на лимит 64 МБ и политику `volatile-lru`. Скрипт создаёт временные ключи с TTL, проверяет рост `evicted_keys` и сохранность общего окна анализа, затем удаляет свои тестовые ключи:
+
+```sh
+KUBECTL_CONTEXT=minikube sh loadtest/check-redis-eviction.sh
+```
+
+Скрипт читает пароль из Kubernetes Secret `redis` и не выводит его.
